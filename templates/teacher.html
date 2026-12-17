@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>Panel Nauczyciela - Kokpit</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='teacher_style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='teacher_style.css', v='2') }}">
     <script src="https://cdn.jsdelivr.net/pyodide/v0.26.1/full/pyodide.js"></script>
 </head>
 <body>
@@ -83,6 +83,6 @@
 
     </div>
 
-    <script src="{{ url_for('static', filename='teacher_script.js') }}"></script>
+    <script src="{{ url_for('static', filename='teacher_script.js', v='2') }}"></script>
 </body>
 </html>

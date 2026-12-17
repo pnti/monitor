@@ -206,7 +206,126 @@ function sendDone() {
     }
 }
 
+const CODE_INDENT = '    '; // 4 spacje (PEP 8); aby wstawiać literalny znak tabulacji, zmień na '\t'
+
+function replaceTextPreservingUndo(textarea, start, end, replacement) {
+    const before = textarea.value;
+    textarea.focus();
+    textarea.setSelectionRange(start, end);
+    let applied = false;
+    try {
+        if (replacement.length > 0) {
+            applied = document.execCommand('insertText', false, replacement);
+        } else if (start !== end) {
+            applied = document.execCommand('delete', false);
+        } else {
+            applied = true;
+        }
+    } catch (err) {
+        applied = false;
+    }
+    const expected = before.slice(0, start) + replacement + before.slice(end);
+    if (!applied || textarea.value !== expected) {
+        if (textarea.value !== before) {
+            textarea.value = before;
+        }
+        textarea.setRangeText(replacement, start, end, 'end');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+}
+
+function attachTabIndentation(textarea, indent = CODE_INDENT) {
+    if (!textarea) return;
+    textarea.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.isComposing || e.keyCode === 229) return;
+        if (textarea.disabled || textarea.readOnly) return;
+
+        e.preventDefault();
+
+        const value = textarea.value;
+        const start = textarea.selectionStart;
+        const end = textarea.selectionEnd;
+
+        if (!e.shiftKey) {
+            const hasMultiLineSelection = start !== end && value.slice(start, end).includes('\n');
+            if (!hasMultiLineSelection) {
+                replaceTextPreservingUndo(textarea, start, end, indent);
+                textarea.setSelectionRange(start + indent.length, start + indent.length);
+                return;
+            }
+
+            const lineStart = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
+            const effectiveEnd = (end > start && value[end - 1] === '\n') ? end - 1 : end;
+            const nextNewline = value.indexOf('\n', effectiveEnd);
+            const lineEnd = nextNewline === -1 ? value.length : nextNewline;
+
+            const block = value.slice(lineStart, lineEnd);
+            const lines = block.split('\n');
+            const updated = lines.map(line => indent + line).join('\n');
+            const totalAdded = lines.length * indent.length;
+
+            replaceTextPreservingUndo(textarea, lineStart, lineEnd, updated);
+            const newStart = (start === lineStart) ? lineStart : start + indent.length;
+            textarea.setSelectionRange(newStart, end + totalAdded);
+            return;
+        }
+
+        // Shift+Tab: zmniejszenie wcięcia bieżącej linii lub zaznaczonych linii
+        const lineStart = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
+        const effectiveEnd = (end > start && value[end - 1] === '\n') ? end - 1 : end;
+        const nextNewline = value.indexOf('\n', effectiveEnd);
+        const lineEnd = nextNewline === -1 ? value.length : nextNewline;
+
+        const block = value.slice(lineStart, lineEnd);
+        const lines = block.split('\n');
+
+        let pos = lineStart;
+        let removedSoFar = 0;
+        let newStart = start;
+        let newEnd = end;
+        const step = indent === '\t' ? 4 : indent.length;
+
+        const updatedLines = lines.map((line) => {
+            let remove = 0;
+            if (line.startsWith(indent)) {
+                remove = indent.length;
+            } else if (line.startsWith('\t')) {
+                remove = 1;
+            } else {
+                const leadingSpaces = line.match(/^ +/);
+                if (leadingSpaces) {
+                    remove = Math.min(leadingSpaces[0].length, step);
+                }
+            }
+
+            const lineEndPos = pos + line.length;
+            if (start >= pos && start <= lineEndPos) {
+                newStart = Math.max(pos - removedSoFar, start - removedSoFar - remove);
+            }
+            if (end >= pos && end <= lineEndPos) {
+                newEnd = Math.max(pos - removedSoFar, end - removedSoFar - remove);
+            }
+
+            pos = lineEndPos + 1;
+            removedSoFar += remove;
+            return line.slice(remove);
+        });
+
+        if (removedSoFar === 0) return;
+
+        if (end > lineEnd) {
+            newEnd = end - removedSoFar;
+        }
+        newEnd = Math.max(newStart, newEnd);
+
+        replaceTextPreservingUndo(textarea, lineStart, lineEnd, updatedLines.join('\n'));
+        textarea.setSelectionRange(newStart, newEnd);
+    });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+    attachTabIndentation(document.getElementById('studentCode'));
     initPyodide();
     fetchStatus();
     setInterval(fetchStatus, 1000);
