@@ -3,10 +3,115 @@ let pyodideInstance = null;
 let isAlreadyRejected = false;
 let lastProgressState = document.body.getAttribute('data-progress') === '1';
 
+let isMonitorIOReady = false;
+
+const MONITOR_IO_SETUP_PY = `
+import sys, io, builtins, types
+
+def _install_monitor_io(prompt_fn):
+    mod = types.ModuleType('_monitor_io')
+
+    def _derive_dialog_message(prompt_str):
+        if prompt_str:
+            return prompt_str
+        out = sys.stdout
+        if hasattr(out, 'getvalue'):
+            lines = [ln.strip() for ln in out.getvalue().splitlines() if ln.strip()]
+            if lines:
+                return lines[-1]
+        return "Podaj dane wejściowe (input):"
+
+    def _read_line(prompt_str="", echo=True):
+        msg = _derive_dialog_message(prompt_str)
+        val = prompt_fn(msg)
+        if val is None:
+            return None
+        text = str(val)
+        if echo and hasattr(sys.stdout, 'write'):
+            sys.stdout.write(prompt_str + text + "\\n")
+        return text
+
+    def _monitor_input(prompt=""):
+        prompt_str = "" if prompt is None else str(prompt)
+        text = _read_line(prompt_str, echo=True)
+        if text is None:
+            raise EOFError("Anulowano wprowadzanie danych (input).")
+        return text.rstrip("\\r\\n")
+
+    class _MonitorStdin(io.TextIOBase):
+        def __init__(self):
+            self._buf = ""
+
+        def readable(self):
+            return True
+
+        def isatty(self):
+            return False
+
+        def readline(self, size=-1):
+            if not self._buf:
+                text = _read_line("", echo=True)
+                if text is None:
+                    return ""
+                self._buf = text if text.endswith("\\n") else text + "\\n"
+            if size is None or size < 0 or size >= len(self._buf):
+                res = self._buf
+                self._buf = ""
+                return res
+            res = self._buf[:size]
+            self._buf = self._buf[size:]
+            return res
+
+        def read(self, size=-1):
+            if size is not None and size >= 0:
+                chunks = []
+                remaining = size
+                while remaining > 0:
+                    part = self.readline(remaining)
+                    if not part:
+                        break
+                    chunks.append(part)
+                    remaining -= len(part)
+                return "".join(chunks)
+            parts = []
+            while True:
+                line = self.readline()
+                if not line:
+                    break
+                parts.append(line)
+            return "".join(parts)
+
+    def reset():
+        sys.stdout = io.StringIO()
+        sys.stdin = _MonitorStdin()
+        builtins.input = _monitor_input
+
+    mod.reset = reset
+    sys.modules['_monitor_io'] = mod
+    reset()
+
+_install_monitor_io(_monitor_prompt_fn)
+del _install_monitor_io, _monitor_prompt_fn
+`;
+
+function ensureMonitorIO(instance) {
+    if (!isMonitorIOReady) {
+        instance.globals.set('_monitor_prompt_fn', (msg) => {
+            const res = window.prompt(msg);
+            return res === null ? null : String(res);
+        });
+        instance.runPython(MONITOR_IO_SETUP_PY);
+        isMonitorIOReady = true;
+    } else {
+        instance.runPython("import sys; sys.modules['_monitor_io'].reset()");
+    }
+}
+
 async function initPyodide() {
     const outputBox = document.getElementById('output');
     try {
         pyodideInstance = await loadPyodide();
+        ensureMonitorIO(pyodideInstance);
         if (outputBox) outputBox.innerText = "Środowisko Python gotowe.";
     } catch (err) {
         if (outputBox) outputBox.innerText = "Błąd silnika: " + err;
@@ -22,9 +127,9 @@ async function runPythonCode() {
     const outputBox = document.getElementById('output');
     outputBox.innerText = "Uruchamianie...\n";
     try {
-        pyodideInstance.runPython(`import sys, io; sys.stdout = io.StringIO()`);
+        ensureMonitorIO(pyodideInstance);
         await pyodideInstance.runPythonAsync(code);
-        const stdout = pyodideInstance.runPython("sys.stdout.getvalue()");
+        const stdout = pyodideInstance.runPython("sys.stdout.getvalue() if hasattr(sys.stdout, 'getvalue') else ''");
         outputBox.innerText = stdout ? stdout : "Program zakończył działanie poprawnie.";
         outputBox.style.color = "#fff";
     } catch (err) {
