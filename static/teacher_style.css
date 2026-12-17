@@ -63,7 +63,7 @@ body {
 .bars-grid {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    align-content: start;                  /* Wymuszenie układania wierszy od góry */
+    align-content: start;
     gap: 6px;
     overflow-y: auto;
     flex: 1;
@@ -141,6 +141,7 @@ body {
 /* Kolorystyka klas statusowych */
 .pending .status-text { background: #a0aec0; }
 .done .status-text { background: #28a745; }
+.finished .status-text { background: #2c7a7b; }
 .need-help .status-text { background: #dc3545; }
 
 /* Placeholder prawej kolumny */
@@ -203,10 +204,16 @@ body {
     color: white;
 }
 
+.viewer-actions button:disabled {
+    background: #cbd5e1 !important;
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+
 .btn-accept { background: #28a745; }
-.btn-accept:hover { background: #218838; }
+.btn-accept:hover:not(:disabled) { background: #218838; }
 .btn-reject { background: #dc3545; }
-.btn-reject:hover { background: #c82333; }
+.btn-reject:hover:not(:disabled) { background: #c82333; }
 
 .btn-run-student {
     background: #17a2b8;
@@ -220,30 +227,30 @@ body {
 }
 .btn-run-student:hover { background: #138496; }
 
-/* Przyciski górnego paska narzędziowego w kolorze #a0aec0 */
+/* Przyciski górnego paska narzędziowego w kolorze #a0aec0 (bez !important na display, aby JS mógł je ukrywać) */
 .control-panel .header-buttons button,
 .control-panel .header-buttons .btn-teacher-nav {
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 90px !important;        
-    height: 30px !important;       
-    box-sizing: border-box !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    border-radius: 4px !important;
-    font-size: 12px !important;    
-    font-weight: bold !important;
-    text-align: center !important;
-    text-decoration: none !important;
-    cursor: pointer !important;
-    border: none !important;
-    background-color: #a0aec0 !important; 
-    color: white !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 90px;
+    height: 30px;
+    box-sizing: border-box;
+    padding: 0;
+    margin: 0;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: bold;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+    border: none;
+    background-color: #a0aec0;
+    color: white;
     transition: background-color 0.1s ease-in-out;
 }
 
 .control-panel .header-buttons button:hover,
 .control-panel .header-buttons .btn-teacher-nav:hover {
-    background-color: #cbd5e1 !important;
+    background-color: #cbd5e1;
 }

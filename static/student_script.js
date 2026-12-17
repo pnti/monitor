@@ -1,19 +1,23 @@
-let currentTaskId = null; 
+let currentTaskId = document.body.getAttribute('data-task-id') || null;
 let pyodideInstance = null;
-let isAlreadyRejected = false; 
+let isAlreadyRejected = false;
+let lastProgressState = document.body.getAttribute('data-progress') === '1';
 
 async function initPyodide() {
     const outputBox = document.getElementById('output');
     try {
         pyodideInstance = await loadPyodide();
-        outputBox.innerText = "Środowisko Python gotowe.";
+        if (outputBox) outputBox.innerText = "Środowisko Python gotowe.";
     } catch (err) {
-        outputBox.innerText = "Błąd silnika: " + err;
+        if (outputBox) outputBox.innerText = "Błąd silnika: " + err;
     }
 }
 
 async function runPythonCode() {
-    if (!pyodideInstance) { alert("Ładowanie Pythona..."); return; }
+    if (!pyodideInstance) {
+        alert("Ładowanie Pythona...");
+        return;
+    }
     const code = document.getElementById('studentCode').value;
     const outputBox = document.getElementById('output');
     outputBox.innerText = "Uruchamianie...\n";
@@ -29,10 +33,51 @@ async function runPythonCode() {
     }
 }
 
+function renderRejectionBanner(container, msg) {
+    if (!container) return;
+    container.textContent = '';
+    if (!msg) return;
+
+    const banner = document.createElement('div');
+    banner.className = 'rejection-banner';
+    const title = document.createElement('strong');
+    title.textContent = 'Do poprawy:';
+    banner.appendChild(title);
+    banner.appendChild(document.createElement('br'));
+    const body = document.createElement('span');
+    body.style.whiteSpace = 'pre-wrap';
+    body.textContent = msg;
+    banner.appendChild(body);
+    container.appendChild(banner);
+}
+
+function syncHelpButton(helpBtn, isHelping, shouldShow) {
+    if (!helpBtn) return;
+    if (shouldShow) {
+        helpBtn.classList.remove('hidden');
+    } else {
+        helpBtn.classList.add('hidden');
+    }
+    helpBtn.textContent = isHelping ? "CZEKAJ" : "POMOC";
+    if (isHelping) {
+        helpBtn.classList.add('active');
+    } else {
+        helpBtn.classList.remove('active');
+    }
+}
+
 function fetchStatus() {
     fetch('/student_status')
-    .then(res => res.json())
+    .then(res => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+    })
     .then(data => {
+        if (data.task_id === "register") {
+            window.location.reload();
+            return;
+        }
+
         const mainBtn = document.getElementById('mainBtn');
         const helpBtn = document.getElementById('helpBtn');
         const runBtn = document.getElementById('runBtn');
@@ -41,111 +86,128 @@ function fetchStatus() {
         const bannerContainer = document.getElementById('rejectionBannerContainer');
         const workspace = document.getElementById('workspace');
 
-        // 1. Obsługa pełnego zakończenia lekcji (brak kolejnych zadań w tagu)
+        // 1. Zakończenie całego bloku zadań (treść pozostaje widoczna, znika kolumna robocza)
         if (data.task_id === "finished") {
             currentTaskId = "finished";
-            taskContainer.innerText = data.task_text;
-            taskContainer.style.background = "#d4edda"; 
-            taskContainer.style.color = "#155724";
-            taskContainer.style.borderLeftColor = "#28a745";
+            document.body.setAttribute('data-task-id', 'finished');
+            taskContainer.textContent = data.task_text;
+            taskContainer.className = 'task-container task-finished';
             if (workspace) workspace.classList.add('hidden');
-            if (bannerContainer) bannerContainer.innerHTML = "";
+            renderRejectionBanner(bannerContainer, "");
+            isAlreadyRejected = false;
+            lastProgressState = false;
             return;
         }
 
-        // 2. Obsługa blokady ekranu
+        // 2. Blokada ekranu przed startem lekcji lub przy braku zadań
         if (data.task_id === "lock") {
             currentTaskId = "lock";
-            taskContainer.innerText = data.task_text;
-            taskContainer.style.background = "#fff";
-            taskContainer.style.color = "#333";
-            taskContainer.style.borderLeftColor = "#dc3545";
+            document.body.setAttribute('data-task-id', 'lock');
+            taskContainer.textContent = data.task_text;
+            taskContainer.className = 'task-container task-locked';
             if (workspace) workspace.classList.add('hidden');
-            if (bannerContainer) bannerContainer.innerHTML = "";
+            renderRejectionBanner(bannerContainer, "");
+            isAlreadyRejected = false;
+            lastProgressState = false;
             return;
         }
 
-        // 3. Detekcja zmiany zadania
-        if (data.task_id !== currentTaskId) {
+        // 3. Aktywne zadanie — pokaż obszar roboczy i zsynchronizuj stan
+        const isNewTask = (data.task_id !== currentTaskId);
+        if (isNewTask) {
             currentTaskId = data.task_id;
             document.body.setAttribute('data-task-id', data.task_id);
-            
-            taskContainer.innerText = data.task_text;
-            taskContainer.style.background = "#fff"; // Poprawiono niefortunny zapis
-            taskContainer.style.color = "#333";
-            taskContainer.style.borderLeftColor = "#007bff";
-            
-            if (workspace) {
-                workspace.classList.remove('hidden');
+            taskContainer.textContent = data.task_text;
+            taskContainer.className = 'task-container';
+            if (workspace) workspace.classList.remove('hidden');
+            if (!data.progress && !data.rejection_msg) {
+                studentCode.value = "";
             }
-            
-            studentCode.value = ""; 
-            studentCode.disabled = false;
-            mainBtn.disabled = !data.submissions_allowed;
-            runBtn.disabled = false;
-            mainBtn.innerText = data.submissions_allowed ? "WYŚLIJ DO OCENY" : "PRZYJMOWANIE ZABLOKOWANE";
-            
-            if (helpBtn) {
-                helpBtn.classList.remove('hidden');
-                helpBtn.innerText = "POMOC";
-                helpBtn.classList.remove('active');
-            }
-            bannerContainer.innerHTML = "";
-            isAlreadyRejected = false; 
-            return;
+            isAlreadyRejected = false;
+        } else {
+            taskContainer.textContent = data.task_text;
+            taskContainer.className = 'task-container';
+            if (workspace) workspace.classList.remove('hidden');
         }
 
-        // 4. Stały monitoring stanu obecnego zadania
+        // 4. Obsługa stanów: oczekiwanie na ocenę / odrzucone / aktywna praca
         if (data.progress === true) {
+            if (data.code && (!studentCode.value || isNewTask)) {
+                studentCode.value = data.code;
+            }
             studentCode.disabled = true;
             mainBtn.disabled = true;
             runBtn.disabled = true;
             mainBtn.innerText = "OCZEKIWANIE NA OCENĘ";
-            if (helpBtn) helpBtn.classList.add('hidden');
-            bannerContainer.innerHTML = "";
-            isAlreadyRejected = false; 
-        } 
-        else if (data.progress === false && data.rejection_msg !== "") {
+            syncHelpButton(helpBtn, false, false);
+            renderRejectionBanner(bannerContainer, "");
+            isAlreadyRejected = false;
+            lastProgressState = true;
+        } else if (data.rejection_msg) {
             studentCode.disabled = false;
             runBtn.disabled = false;
             mainBtn.disabled = !data.submissions_allowed;
             mainBtn.innerText = data.submissions_allowed ? "WYŚLIJ POPRAWIONY KOD" : "PRZYJMOWANIE ZABLOKOWANE";
-            if (helpBtn) helpBtn.classList.remove('hidden');
-            
-            bannerContainer.innerHTML = `<div class="rejection-banner"><strong>Do poprawy:</strong><br>${data.rejection_msg}</div>`;
+            syncHelpButton(helpBtn, Boolean(data.help_requested), true);
+            renderRejectionBanner(bannerContainer, data.rejection_msg);
 
             if (!isAlreadyRejected) {
                 if (data.code && studentCode.value !== data.code) {
                     studentCode.value = data.code;
                 }
-                isAlreadyRejected = true; 
+                isAlreadyRejected = true;
             }
+            lastProgressState = false;
+        } else {
+            studentCode.disabled = false;
+            runBtn.disabled = false;
+            mainBtn.disabled = !data.submissions_allowed;
+            mainBtn.innerText = data.submissions_allowed ? "WYŚLIJ DO OCENY" : "PRZYJMOWANIE ZABLOKOWANE";
+            syncHelpButton(helpBtn, Boolean(data.help_requested), true);
+            renderRejectionBanner(bannerContainer, "");
+            if (lastProgressState && !isNewTask) {
+                studentCode.disabled = false;
+            }
+            isAlreadyRejected = false;
+            lastProgressState = false;
         }
-    });
+    })
+    .catch(err => console.error("Błąd pobierania statusu ucznia:", err));
 }
 
 function askHelp() {
-    fetch('/need_help', { method: 'POST' }).then(res => res.json()).then(data => {
+    fetch('/need_help', { method: 'POST' })
+    .then(res => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+    })
+    .then(data => {
         const btn = document.getElementById('helpBtn');
-        if (!btn) return;
-        btn.innerText = data.is_helping ? "CZEKAJ" : "POMOC";
-        data.is_helping ? btn.classList.add('active') : btn.classList.remove('active');
-    });
+        syncHelpButton(btn, Boolean(data.is_helping), true);
+    })
+    .catch(err => console.error("Błąd zgłoszenia pomocy:", err));
 }
 
 function sendDone() {
     const codeValue = document.getElementById('studentCode').value.trim();
-    if(!codeValue) { alert("Pole nie może być puste!"); return; }
+    if (!codeValue) {
+        alert("Pole nie może być puste!");
+        return;
+    }
 
-    if(confirm("Wysłać kod do oceny?")) {
+    if (confirm("Wysłać kod do oceny?")) {
         const body = new URLSearchParams();
         body.append('code', codeValue);
         fetch('/done', { method: 'POST', body: body }).then(res => {
             if (res.status === 403) alert("Przyjmowanie zablokowane!");
+            else if (res.status === 400) alert("Nie można teraz wysłać zadania.");
             fetchStatus();
         });
     }
 }
 
-initPyodide();
-setInterval(fetchStatus, 1000);
+document.addEventListener('DOMContentLoaded', () => {
+    initPyodide();
+    fetchStatus();
+    setInterval(fetchStatus, 1000);
+});

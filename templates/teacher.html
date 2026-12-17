@@ -10,7 +10,7 @@
 
     <div class="control-panel">
         <div class="panel-left-config" style="display: flex; align-items: center; gap: 15px;">
-            <div id="tagSelectWrapper" style="font-size: 13px; font-weight: bold; color: #555;">
+            <div id="tagSelectWrapper" style="font-size: 13px; font-weight: bold; color: #555; display: {% if lesson_started %}none{% else %}block{% endif %};">
                 <label for="lessonTagSelect">Zakres lekcji (Tag):</label>
                 <select id="lessonTagSelect" style="padding: 4px; font-weight: bold; cursor: pointer; border-radius: 4px; border: 1px solid #ccc; font-size: 13px;">
                     <option value="">-- Wszystkie zadania --</option>
@@ -20,7 +20,7 @@
                 </select>
             </div>
 
-            <div id="shuffleOptionWrapper" style="font-size: 13px; font-weight: bold; color: #555; display: flex; align-items: center;">
+            <div id="shuffleOptionWrapper" style="font-size: 13px; font-weight: bold; color: #555; display: {% if lesson_started %}none{% else %}flex{% endif %}; align-items: center;">
                 <input type="checkbox" id="shuffleCheck" style="margin-right: 5px; cursor: pointer;">
                 <label for="shuffleCheck" style="cursor: pointer; user-select: none;">Losowa kolejność</label>
             </div>
@@ -30,24 +30,24 @@
             <a href="/admin/users" class="btn-teacher-nav">UCZNIOWIE</a>
             <a href="/admin/tasks" class="btn-teacher-nav">ZADANIA</a>
             <a href="/admin/history" class="btn-teacher-nav">ARCHIWUM</a>
-            <a id="historyLessonsLink" href="/admin/lessons" class="btn-teacher-nav">HISTORIA</a>
-            <button id="startLessonBtn" onclick="triggerStartLesson()">START</button>
-            <button id="stopLessonBtn" onclick="triggerStopLesson()" style="display: none;">STOP</button>
+            <a id="historyLessonsLink" href="/admin/lessons" class="btn-teacher-nav" style="display: {% if lesson_started and submissions_allowed %}none{% else %}inline-flex{% endif %};">HISTORIA</a>
+            <button id="startLessonBtn" onclick="triggerStartLesson()" style="display: {% if lesson_started and submissions_allowed %}none{% else %}inline-flex{% endif %};">{% if lesson_started %}WZNÓW{% else %}START{% endif %}</button>
+            <button id="stopLessonBtn" onclick="triggerStopLesson()" style="display: {% if lesson_started and submissions_allowed %}inline-flex{% else %}none{% endif %};">STOP</button>
             <button class="btn-reset" onclick="restartAll()">RESETUJ</button>
         </div>
     </div>
 
     <div class="dashboard-container" id="dashboardContainer" data-total-tasks="{{ total_tasks }}">
-        
+
         <div class="left-column">
             <div class="bars-grid" id="statusGrid">
                 {% for ip, name in students.items() %}
-                <div id="box-{{ ip | replace('.', '-') }}" class="student-bar pending" onclick="selectStudent('{{ ip }}')">
+                <div id="box-{{ ip | replace('.', '-') }}" class="student-bar pending" data-ip="{{ ip }}" onclick="selectStudent(this.dataset.ip)">
                     <div class="student-info-block">
                         <strong class="student-name-text">{{ name }}</strong>
                         <small class="student-ip-text">{{ ip }}</small>
                     </div>
-                    <div class="student-task-block">Zad: <span class="task-num-text">1</span>/{{ total_tasks }}</div>
+                    <div class="student-task-block">Zad: -</div>
                     <div class="student-status-block">
                         <span class="status-text">...</span>
                     </div>
@@ -60,11 +60,11 @@
             <div id="codeViewerPlaceholder" class="viewer-placeholder">
                 Wybierz stanowisko z listy po lewej stronie, aby zobaczyć przesłane rozwiązanie lub aktualny stan ucznia.
             </div>
-            
+
             <div id="codeViewerContent" style="display: none; flex: 1; flex-direction: column; min-height: 0;">
                 <h3 id="viewedStudentName">Uczeń: -</h3>
                 <p id="viewedStudentIp" style="color: #666; font-size: 0.9em; margin-top: -10px;"></p>
-                
+
                 <div class="viewer-actions" id="viewerActions">
                     <button class="btn-accept" id="acceptBtn" onclick="acceptSelected()">ZALICZ ZADANIE</button>
                     <button class="btn-reject" id="rejectBtn" onclick="rejectSelected()">ZWRÓĆ DO POPRAWY</button>

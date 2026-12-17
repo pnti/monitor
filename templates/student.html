@@ -5,7 +5,6 @@
     <title>Panel Ucznia - Kodowanie</title>
     <script src="https://cdn.jsdelivr.net/pyodide/v0.26.1/full/pyodide.js"></script>
     <style>
-        /* Reset strukturalny i blokada przewijania strony */
         html, body {
             margin: 0;
             padding: 0;
@@ -18,7 +17,6 @@
             box-sizing: border-box;
         }
 
-        /* Główny kontener viewportu */
         .app-viewport {
             display: flex;
             flex-direction: column;
@@ -28,7 +26,6 @@
             box-sizing: border-box;
         }
 
-        /* Górny pasek z tożsamością ucznia */
         .header-info {
             background: white;
             padding: 10px 15px;
@@ -46,20 +43,17 @@
             color: #2c3e50;
         }
 
-        /* GŁÓWNY UKŁAD ROBOCZY */
-        #workspace {
+        .main-layout {
             display: flex;
             flex: 1;
             gap: 12px;
             min-height: 0;
         }
 
-        /* Bezpieczna klasa ukrywająca obszar roboczy */
         .hidden {
             display: none !important;
         }
 
-        /* LEWA KOLUMNA: Duże, dedykowane okno na treść zadania i banery */
         .task-column {
             flex: 1;
             display: flex;
@@ -79,7 +73,20 @@
             box-shadow: 0 2px 8px rgba(0,0,0,0.06);
             box-sizing: border-box;
             flex: 1;
-            overflow-y: auto; /* Przewijanie tylko gdy treść zadania jest wyjątkowo długa */
+            overflow-y: auto;
+            white-space: pre-wrap;
+        }
+
+        .task-container.task-finished {
+            background: #d4edda;
+            color: #155724;
+            border-left-color: #28a745;
+        }
+
+        .task-container.task-locked {
+            background: #ffffff;
+            color: #333333;
+            border-left-color: #dc3545;
         }
 
         #rejectionBannerContainer {
@@ -95,7 +102,6 @@
             box-shadow: 0 2px 5px rgba(0,0,0,0.05);
         }
 
-        /* PRAWA KOLUMNA: Pionowy stos (Edytor -> Przyciski -> Terminal -> Pomoc) */
         .action-column {
             flex: 1.2;
             display: flex;
@@ -104,10 +110,9 @@
             min-height: 0;
         }
 
-        /* Duże okno edytora kodu */
         textarea {
             width: 100%;
-            flex: 1.8; /* Większa waga proporcjonalna dla edytora */
+            flex: 1.8;
             font-family: monospace;
             font-size: 14px;
             padding: 12px;
@@ -125,7 +130,6 @@
             cursor: not-allowed;
         }
 
-        /* Pasek przycisków sterujących bezpośrednio pod edytorem */
         .controls {
             display: flex;
             gap: 8px;
@@ -161,7 +165,6 @@
             cursor: not-allowed;
         }
 
-        /* Mniejsze okno terminala pod edytorem i przyciskami */
         .terminal {
             background: #1e1e1e;
             color: #ffffff;
@@ -170,7 +173,7 @@
             box-sizing: border-box;
             display: flex;
             flex-direction: column;
-            flex: 1; /* Mniejsza waga proporcjonalna względem edytora */
+            flex: 1;
             min-height: 0;
             box-shadow: 0 2px 8px rgba(0,0,0,0.06);
         }
@@ -193,7 +196,6 @@
             flex: 1;
         }
 
-        /* Przycisk POMOC na samym dole prawej kolumny */
         #helpBtn {
             background: #ffc107;
             color: #212529;
@@ -212,7 +214,7 @@
         #helpBtn.active:hover { background: #bd2130; }
     </style>
 </head>
-<body>
+<body data-task-id="{{ task_id }}" data-progress="{{ '1' if progress else '0' }}">
 
     <div class="app-viewport">
         <div class="header-info">
@@ -220,28 +222,25 @@
             <small style="color: #666; font-weight: bold;">{{ station }}</small>
         </div>
 
-        <div id="workspace" class="{% if task_id == 'finished' or task_id == 'lock' %}hidden{% endif %}">
-            
+        <div class="main-layout">
             <div class="task-column">
                 <div id="rejectionBannerContainer">
                     {% if rejection_msg %}
                     <div class="rejection-banner">
                         <strong>Do poprawy:</strong><br>
-                        {{ rejection_msg }}
+                        <span style="white-space: pre-wrap;">{{ rejection_msg }}</span>
                     </div>
                     {% endif %}
                 </div>
-                <div class="task-container">
-                    {{ task }}
-                </div>
+                <div class="task-container {% if task_id == 'finished' %}task-finished{% elif task_id == 'lock' %}task-locked{% endif %}">{{ task }}</div>
             </div>
 
-            <div class="action-column">
-                <textarea id="studentCode" placeholder="# Napisz swój kod w Pythonie tutaj..." spellcheck="false" autocomplete="off"></textarea>
-                
+            <div id="workspace" class="action-column {% if task_id == 'finished' or task_id == 'lock' %}hidden{% endif %}">
+                <textarea id="studentCode" placeholder="# Napisz swój kod w Pythonie tutaj..." spellcheck="false" autocomplete="off" {% if progress %}disabled{% endif %}></textarea>
+
                 <div class="controls">
-                    <button id="runBtn" onclick="runPythonCode()">URUCHOM KOD</button>
-                    <button id="mainBtn" onclick="sendDone()">WYŚLIJ DO OCENY</button>
+                    <button id="runBtn" onclick="runPythonCode()" {% if progress %}disabled{% endif %}>URUCHOM KOD</button>
+                    <button id="mainBtn" onclick="sendDone()" {% if progress or not submissions_allowed %}disabled{% endif %}>{% if progress %}OCZEKIWANIE NA OCENĘ{% elif not submissions_allowed %}PRZYJMOWANIE ZABLOKOWANE{% elif rejection_msg %}WYŚLIJ POPRAWIONY KOD{% else %}WYŚLIJ DO OCENY{% endif %}</button>
                 </div>
 
                 <div class="terminal">
@@ -249,9 +248,8 @@
                     <pre id="output">Ładowanie silnika interpretatora Python...</pre>
                 </div>
 
-                <button id="helpBtn" onclick="askHelp()">POMOC</button>
+                <button id="helpBtn" onclick="askHelp()" class="{% if progress %}hidden{% endif %}{% if help_requested %} active{% endif %}">{% if help_requested %}CZEKAJ{% else %}POMOC{% endif %}</button>
             </div>
-
         </div>
     </div>
 
