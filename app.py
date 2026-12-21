@@ -71,6 +71,45 @@ def get_current_total_tasks(conn):
     return 0
 
 
+def ensure_column(conn, table_name, column_name, column_def):
+    cols = {row['name'] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+    if column_name not in cols:
+        conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}")
+
+
+def format_task_set_label(selected_tag):
+    return selected_tag if selected_tag else "wszystkie"
+
+
+def merge_task_set_label(existing_label, selected_tag):
+    add_label = format_task_set_label(selected_tag)
+    old = (existing_label or '').strip()
+    if not old:
+        return add_label
+    parts = [p.strip() for p in old.split('+') if p.strip()]
+    if add_label not in parts:
+        parts.append(add_label)
+    return " + ".join(parts)
+
+
+def get_task_ids_for_tag(conn, selected_tag):
+    if selected_tag:
+        cursor = conn.execute("""
+            SELECT t.id FROM tasks t
+            JOIN task_tags tt ON t.id = tt.task_id
+            JOIN tags tg ON tt.tag_id = tg.id
+            WHERE tg.tag_name = ?
+            ORDER BY t.id ASC
+        """, (selected_tag,))
+    else:
+        cursor = conn.execute("SELECT id FROM tasks ORDER BY id ASC")
+    return [row['id'] for row in cursor.fetchall()]
+
+
+def parse_bool_flag(raw_value):
+    return raw_value is True or str(raw_value).lower() in ('true', '1', 'on', 'yes')
+
+
 def migrate_solutions_history_fk(conn):
     """Aktualizuje starszy schemat submitted_solutions_history do ON DELETE SET NULL."""
     fk_rows = conn.execute("PRAGMA foreign_key_list(submitted_solutions_history)").fetchall()
@@ -150,7 +189,8 @@ def init_db():
                 help_requested BOOLEAN DEFAULT 0,
                 submitted_code TEXT DEFAULT '',
                 rejection_message TEXT DEFAULT '',
-                task_map TEXT DEFAULT ''
+                task_map TEXT DEFAULT '',
+                task_set_label TEXT DEFAULT ''
             )
         """)
         conn.execute("""
@@ -187,6 +227,7 @@ def init_db():
                 submitted_code TEXT NOT NULL,
                 rejection_message TEXT NOT NULL,
                 task_map TEXT NOT NULL,
+                task_set_label TEXT DEFAULT '',
                 FOREIGN KEY (lesson_id) REFERENCES lesson_history(id) ON DELETE CASCADE
             )
         """)
@@ -195,7 +236,11 @@ def init_db():
         conn.execute("INSERT OR IGNORE INTO lesson_config (key, value) VALUES ('submissions_allowed', '1')")
         conn.execute("INSERT OR IGNORE INTO lesson_config (key, value) VALUES ('active_task_map', '')")
         conn.execute("INSERT OR IGNORE INTO lesson_config (key, value) VALUES ('current_total_tasks', '0')")
+        ensure_column(conn, 'student_state', 'task_set_label', "TEXT DEFAULT ''")
+        ensure_column(conn, 'lesson_history_states', 'task_set_label', "TEXT DEFAULT ''")
+
         conn.execute("INSERT OR IGNORE INTO lesson_config (key, value) VALUES ('shuffle_mode', '0')")
+        conn.execute("INSERT OR IGNORE INTO lesson_config (key, value) VALUES ('active_task_set_label', '')")
 
         if conn.execute("SELECT COUNT(*) FROM allowed_users").fetchone()[0] == 0:
             conn.execute("INSERT INTO allowed_users (full_name, alias) VALUES ('Jan Kowalski', 'jkowal')")
@@ -320,24 +365,29 @@ def set_name():
         if active_task_ids and shuffle_mode:
             random.shuffle(active_task_ids)
         assigned_map = ",".join(map(str, active_task_ids)) if active_task_ids else ""
+        assigned_label = get_config(conn, 'active_task_set_label', '') if assigned_map else ""
 
         exists = conn.execute("SELECT student_name, task_map FROM student_state WHERE ip = ?", (client_ip,)).fetchone()
         if exists:
             if exists['student_name'] == full_name:
                 if lesson_started and not exists['task_map'] and assigned_map:
-                    conn.execute("UPDATE student_state SET task_map = ? WHERE ip = ?", (assigned_map, client_ip))
+                    conn.execute(
+                        "UPDATE student_state SET task_map = ?, task_set_label = ? WHERE ip = ?",
+                        (assigned_map, assigned_label, client_ip)
+                    )
             else:
                 conn.execute("""
                     UPDATE student_state
                     SET student_name = ?, current_step = 0, task_uuid = ?, progress = 0,
-                        help_requested = 0, submitted_code = '', rejection_message = '', task_map = ?
+                        help_requested = 0, submitted_code = '', rejection_message = '',
+                        task_map = ?, task_set_label = ?
                     WHERE ip = ?
-                """, (full_name, str(uuid.uuid4()), assigned_map, client_ip))
+                """, (full_name, str(uuid.uuid4()), assigned_map, assigned_label, client_ip))
         else:
             conn.execute("""
-                INSERT INTO student_state (ip, student_name, task_uuid, task_map)
-                VALUES (?, ?, ?, ?)
-            """, (client_ip, full_name, str(uuid.uuid4()), assigned_map))
+                INSERT INTO student_state (ip, student_name, task_uuid, task_map, task_set_label)
+                VALUES (?, ?, ?, ?, ?)
+            """, (client_ip, full_name, str(uuid.uuid4()), assigned_map, assigned_label))
 
     return redirect(url_for('index'))
 
@@ -426,7 +476,7 @@ def start_lesson():
         raw_shuffle = request.form.get('shuffle', 'false')
         selected_tag = request.form.get('tag', '').strip()
 
-    should_shuffle = raw_shuffle is True or str(raw_shuffle).lower() in ('true', '1', 'on', 'yes')
+    should_shuffle = parse_bool_flag(raw_shuffle)
 
     with get_db() as conn:
         lesson_already_started = get_config(conn, 'lesson_started', '0') == '1'
@@ -435,26 +485,18 @@ def start_lesson():
             set_config(conn, 'submissions_allowed', '1')
             return jsonify({"success": True, "total_tasks": get_current_total_tasks(conn)})
 
-        if selected_tag:
-            cursor = conn.execute("""
-                SELECT t.id FROM tasks t
-                JOIN task_tags tt ON t.id = tt.task_id
-                JOIN tags tg ON tt.tag_id = tg.id
-                WHERE tg.tag_name = ?
-                ORDER BY t.id ASC
-            """, (selected_tag,))
-        else:
-            cursor = conn.execute("SELECT id FROM tasks ORDER BY id ASC")
-
-        task_ids = [row['id'] for row in cursor.fetchall()]
+        task_ids = get_task_ids_for_tag(conn, selected_tag)
 
         if not task_ids:
-            return jsonify({"success": False, "message": f"Brak zadań przypisanych do tagu: '{selected_tag}'"}), 400
+            msg = f"Brak zadań przypisanych do tagu: '{selected_tag}'" if selected_tag else "Brak zadań w banku zadań."
+            return jsonify({"success": False, "message": msg}), 400
 
         base_map_str = ",".join(map(str, task_ids))
+        active_label = format_task_set_label(selected_tag)
         set_config(conn, 'lesson_started', '1')
         set_config(conn, 'submissions_allowed', '1')
         set_config(conn, 'active_task_map', base_map_str)
+        set_config(conn, 'active_task_set_label', active_label)
         set_config(conn, 'current_total_tasks', str(len(task_ids)))
         set_config(conn, 'shuffle_mode', '1' if should_shuffle else '0')
 
@@ -468,9 +510,10 @@ def start_lesson():
             conn.execute("""
                 UPDATE student_state
                 SET task_map = ?, current_step = 0, task_uuid = ?, progress = 0,
-                    help_requested = 0, submitted_code = '', rejection_message = ''
+                    help_requested = 0, submitted_code = '', rejection_message = '',
+                    task_set_label = ?
                 WHERE ip = ?
-            """, (student_task_map, str(uuid.uuid4()), st['ip']))
+            """, (student_task_map, str(uuid.uuid4()), active_label, st['ip']))
 
     return jsonify({"success": True, "total_tasks": len(task_ids)})
 
@@ -483,6 +526,112 @@ def stop_lesson():
     with get_db() as conn:
         set_config(conn, 'submissions_allowed', '0')
     return jsonify({"success": True})
+
+@app.route('/assign_student_tasks', methods=['POST'])
+def assign_student_tasks():
+    check_ip_permission()
+    if not is_teacher_logged_in():
+        abort(401)
+
+    if request.is_json:
+        req_data = request.get_json(silent=True) or {}
+        student_ip = str(req_data.get('ip', '')).strip()
+        selected_tag = str(req_data.get('tag', '')).strip()
+        raw_shuffle = req_data.get('shuffle', False)
+        mode = str(req_data.get('mode', 'replace')).strip().lower()
+    else:
+        student_ip = request.form.get('ip', '').strip()
+        selected_tag = request.form.get('tag', '').strip()
+        raw_shuffle = request.form.get('shuffle', 'false')
+        mode = request.form.get('mode', 'replace').strip().lower()
+
+    if not student_ip:
+        return jsonify({"success": False, "message": "Nie wskazano stanowiska ucznia."}), 400
+    if mode not in ('replace', 'append'):
+        return jsonify({"success": False, "message": "Nieprawidłowy tryb przydzielania zestawu."}), 400
+
+    should_shuffle = parse_bool_flag(raw_shuffle)
+
+    with get_db() as conn:
+        if get_config(conn, 'lesson_started', '0') != '1':
+            return jsonify({"success": False, "message": "Najpierw uruchom lekcję (START)."}), 400
+
+        student = conn.execute("SELECT * FROM student_state WHERE ip = ?", (student_ip,)).fetchone()
+        if not student or not student['student_name']:
+            return jsonify({"success": False, "message": "Nie znaleziono zalogowanego ucznia dla tego IP."}), 400
+
+        task_ids = get_task_ids_for_tag(conn, selected_tag)
+        if not task_ids:
+            msg = f"Brak zadań przypisanych do tagu: '{selected_tag}'" if selected_tag else "Brak zadań w banku zadań."
+            return jsonify({"success": False, "message": msg}), 400
+
+        if mode == 'replace':
+            new_ids = list(task_ids)
+            if should_shuffle:
+                random.shuffle(new_ids)
+            new_map_str = ",".join(map(str, new_ids))
+            new_label = format_task_set_label(selected_tag)
+
+            conn.execute("""
+                UPDATE student_state
+                SET task_map = ?, current_step = 0, task_uuid = ?, progress = 0,
+                    help_requested = 0, submitted_code = '', rejection_message = '',
+                    task_set_label = ?
+                WHERE ip = ?
+            """, (new_map_str, str(uuid.uuid4()), new_label, student_ip))
+
+            return jsonify({
+                "success": True,
+                "mode": "replace",
+                "added_count": len(new_ids),
+                "total_tasks": len(new_ids),
+                "task_set_label": new_label,
+                "reset_view": True
+            })
+
+        existing_ids = parse_task_map(student['task_map'])
+        existing_set = set(existing_ids)
+        to_add = [tid for tid in task_ids if tid not in existing_set]
+        if not to_add:
+            return jsonify({
+                "success": False,
+                "message": "Wszystkie zadania z wybranego zakresu znajdują się już w zestawie tego ucznia."
+            }), 400
+
+        if should_shuffle:
+            random.shuffle(to_add)
+
+        combined_ids = existing_ids + to_add
+        new_map_str = ",".join(map(str, combined_ids))
+        new_label = merge_task_set_label(student['task_set_label'], selected_tag)
+        was_finished = (not existing_ids) or (student['current_step'] >= len(existing_ids))
+
+        if was_finished:
+            new_step = len(existing_ids)
+            conn.execute("""
+                UPDATE student_state
+                SET task_map = ?, current_step = ?, task_uuid = ?, progress = 0,
+                    help_requested = 0, submitted_code = '', rejection_message = '',
+                    task_set_label = ?
+                WHERE ip = ?
+            """, (new_map_str, new_step, str(uuid.uuid4()), new_label, student_ip))
+        else:
+            conn.execute("""
+                UPDATE student_state
+                SET task_map = ?, task_set_label = ?
+                WHERE ip = ?
+            """, (new_map_str, new_label, student_ip))
+
+        return jsonify({
+            "success": True,
+            "mode": "append",
+            "added_count": len(to_add),
+            "skipped_duplicates": len(task_ids) - len(to_add),
+            "total_tasks": len(combined_ids),
+            "task_set_label": new_label,
+            "reset_view": was_finished
+        })
+
 
 
 @app.route('/done', methods=['POST'])
@@ -600,6 +749,7 @@ def get_status():
         lesson_started = get_config(conn, 'lesson_started', '0') == '1'
         submissions_allowed = get_config(conn, 'submissions_allowed', '1') == '1'
         dynamic_total_tasks = get_current_total_tasks(conn)
+        all_tags = [row['tag_name'] for row in conn.execute("SELECT tag_name FROM tags ORDER BY tag_name ASC").fetchall()]
         students_data = conn.execute(
             "SELECT * FROM student_state WHERE student_name != '' ORDER BY LOWER(student_name), ip"
         ).fetchall()
@@ -608,6 +758,7 @@ def get_status():
     help_dict = {}
     task_numbers = {}
     task_totals = {}
+    task_sets = {}
     finished_dict = {}
     names_dict = {}
     codes_dict = {}
@@ -623,6 +774,7 @@ def get_status():
         progress_dict[ip] = bool(row['progress'])
         help_dict[ip] = bool(row['help_requested'])
         task_totals[ip] = st_total
+        task_sets[ip] = row['task_set_label'] or ''
         finished_dict[ip] = is_finished
         task_numbers[ip] = st_total if is_finished else (row['current_step'] + 1 if st_total > 0 else 0)
         names_dict[ip] = row['student_name']
@@ -635,11 +787,13 @@ def get_status():
         "help": help_dict,
         "task_numbers": task_numbers,
         "task_totals": task_totals,
+        "task_sets": task_sets,
         "finished": finished_dict,
         "names": names_dict,
         "codes": codes_dict,
         "ordered_ips": ordered_ips,
-        "total_tasks": dynamic_total_tasks
+        "total_tasks": dynamic_total_tasks,
+        "tags": all_tags
     })
 
 
@@ -727,6 +881,7 @@ def restart_tasks():
         set_config(conn, 'lesson_started', '0')
         set_config(conn, 'submissions_allowed', '1')
         set_config(conn, 'active_task_map', '')
+        set_config(conn, 'active_task_set_label', '')
         set_config(conn, 'current_total_tasks', '0')
         set_config(conn, 'shuffle_mode', '0')
 
@@ -735,7 +890,8 @@ def restart_tasks():
             conn.execute("""
                 UPDATE student_state
                 SET current_step = 0, task_uuid = ?, progress = 0, help_requested = 0,
-                    submitted_code = '', rejection_message = '', task_map = ''
+                    submitted_code = '', rejection_message = '', task_map = '',
+                    task_set_label = ''
                 WHERE ip = ?
             """, (str(uuid.uuid4()), row['ip']))
 
@@ -963,11 +1119,12 @@ def admin_save_lesson():
         for s in students_state:
             conn.execute("""
                 INSERT INTO lesson_history_states
-                (lesson_id, ip, student_name, current_step, task_uuid, progress, help_requested, submitted_code, rejection_message, task_map)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (lesson_id, ip, student_name, current_step, task_uuid, progress, help_requested, submitted_code, rejection_message, task_map, task_set_label)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 lesson_id, s['ip'], s['student_name'], s['current_step'], s['task_uuid'],
-                s['progress'], s['help_requested'], s['submitted_code'], s['rejection_message'], s['task_map']
+                s['progress'], s['help_requested'], s['submitted_code'], s['rejection_message'],
+                s['task_map'], s['task_set_label'] or ''
             ))
 
     return redirect(url_for('admin_lessons'))
@@ -992,20 +1149,25 @@ def admin_load_lesson(lesson_id):
         conn.execute("DELETE FROM student_state")
 
         restored_map = ''
+        restored_label = ''
         for s in saved_states:
+            saved_label = s['task_set_label'] or ''
             conn.execute("""
                 INSERT INTO student_state
-                (ip, student_name, current_step, task_uuid, progress, help_requested, submitted_code, rejection_message, task_map)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (ip, student_name, current_step, task_uuid, progress, help_requested, submitted_code, rejection_message, task_map, task_set_label)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 s['ip'], s['student_name'], s['current_step'], s['task_uuid'],
-                s['progress'], s['help_requested'], s['submitted_code'], s['rejection_message'], s['task_map']
+                s['progress'], s['help_requested'], s['submitted_code'], s['rejection_message'],
+                s['task_map'], saved_label
             ))
             if not restored_map and s['task_map']:
                 restored_map = s['task_map']
+                restored_label = saved_label
 
         restored_task_ids = parse_task_map(restored_map)
         set_config(conn, 'active_task_map', restored_map)
+        set_config(conn, 'active_task_set_label', restored_label)
         set_config(conn, 'current_total_tasks', str(len(restored_task_ids)))
         set_config(conn, 'shuffle_mode', '0')
         set_config(conn, 'lesson_started', '1' if restored_task_ids else '0')

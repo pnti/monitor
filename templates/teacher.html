@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>Panel Nauczyciela - Kokpit</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='teacher_style.css', v='2') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='teacher_style.css', v='3') }}">
     <script src="https://cdn.jsdelivr.net/pyodide/v0.26.1/full/pyodide.js"></script>
 </head>
 <body>
@@ -70,6 +70,22 @@
                     <button class="btn-reject" id="rejectBtn" onclick="rejectSelected()">ZWRÓĆ DO POPRAWY</button>
                 </div>
 
+                <div class="individual-assign-bar" id="individualAssignBar">
+                    <span class="assign-label">Indywidualny zestaw:</span>
+                    <select id="studentTagSelect" aria-label="Zakres zadań dla wybranego ucznia">
+                        <option value="">-- Wszystkie zadania --</option>
+                        {% for tag in tags %}
+                        <option value="{{ tag.tag_name }}">{{ tag.tag_name }}</option>
+                        {% endfor %}
+                    </select>
+                    <label class="assign-shuffle-label">
+                        <input type="checkbox" id="studentShuffleCheck"> Losowo
+                    </label>
+                    <button type="button" class="btn-assign-append" id="assignAppendBtn" onclick="assignTasksToSelected('append')" title="Dopisuje brakujące zadania z wybranego zakresu na koniec bieżącego zestawu ucznia">DOPISZ</button>
+                    <button type="button" class="btn-assign-replace" id="assignReplaceBtn" onclick="assignTasksToSelected('replace')" title="Zastępuje bieżący zestaw ucznia nowym zestawem (od zadania 1)">ZASTĄP</button>
+                </div>
+                <div id="assignFeedback" class="assign-feedback" style="display: none;"></div>
+
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
                     <h4 style="margin: 0;">Kod źródłowy ucznia (możesz edytować):</h4>
                     <button id="teacherRunBtn" class="btn-run-student" onclick="runStudentCode()">URUCHOM KOD UCZNIA</button>
@@ -83,6 +99,6 @@
 
     </div>
 
-    <script src="{{ url_for('static', filename='teacher_script.js', v='3') }}"></script>
+    <script src="{{ url_for('static', filename='teacher_script.js', v='4') }}"></script>
 </body>
 </html>

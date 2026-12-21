@@ -186,9 +186,45 @@ function createStudentBarElement(ip, name) {
     return bar;
 }
 
+function setAssignFeedback(msg, isError) {
+    const box = document.getElementById('assignFeedback');
+    if (!box) return;
+    if (!msg) {
+        box.style.display = 'none';
+        box.textContent = '';
+        box.className = 'assign-feedback';
+        return;
+    }
+    box.textContent = msg;
+    box.className = 'assign-feedback ' + (isError ? 'err' : 'ok');
+    box.style.display = 'block';
+}
+
+function syncTagSelectOptions(selectId, tags) {
+    if (!Array.isArray(tags)) return;
+    const select = document.getElementById(selectId);
+    if (!select) return;
+    const existing = Array.from(select.options).slice(1).map(opt => opt.value);
+    const isSame = existing.length === tags.length && existing.every((val, idx) => val === tags[idx]);
+    if (isSame) return;
+
+    const prevValue = select.value;
+    while (select.options.length > 1) {
+        select.remove(1);
+    }
+    tags.forEach(tagName => {
+        const opt = document.createElement('option');
+        opt.value = tagName;
+        opt.textContent = tagName;
+        select.appendChild(opt);
+    });
+    select.value = tags.includes(prevValue) ? prevValue : "";
+}
+
 function selectStudent(ip) {
     selectedStudentIp = ip;
     isPreviewDirty = false;
+    setAssignFeedback('', false);
     updateRightPanel(true);
 
     document.querySelectorAll('.student-bar').forEach(el => el.classList.remove('selected-bar'));
@@ -200,6 +236,7 @@ function resetRightPanel() {
     selectedStudentIp = null;
     isPreviewDirty = false;
     lastServerCodeForSelected = '';
+    setAssignFeedback('', false);
     const placeholder = document.getElementById('codeViewerPlaceholder');
     const content = document.getElementById('codeViewerContent');
     const previewBox = document.getElementById('globalCodePreview');
@@ -227,19 +264,45 @@ function updateRightPanel(forceCodeReload) {
     if (placeholder) placeholder.style.display = 'none';
     if (content) content.style.display = 'flex';
 
-    const name = globalStateCache.names[selectedStudentIp] || "Nieznany uczeń";
-    if (nameHeader) nameHeader.innerText = "Stanowisko: " + name;
-    if (ipSub) ipSub.innerText = "IP ucznia: " + selectedStudentIp;
-
     const studentTaskTotal = globalStateCache.task_totals
         ? (globalStateCache.task_totals[selectedStudentIp] || 0)
         : (globalStateCache.total_tasks || 0);
+    const studentTaskSet = (globalStateCache.task_sets && globalStateCache.task_sets[selectedStudentIp]) || "";
     const isFinished = globalStateCache.finished
         ? Boolean(globalStateCache.finished[selectedStudentIp])
         : false;
+    const shownStep = isFinished ? studentTaskTotal : ((globalStateCache.task_numbers && globalStateCache.task_numbers[selectedStudentIp]) || 0);
+
+    const name = globalStateCache.names[selectedStudentIp] || "Nieznany uczeń";
+    if (nameHeader) nameHeader.innerText = "Stanowisko: " + name;
+    if (ipSub) {
+        let meta = "IP ucznia: " + selectedStudentIp;
+        if (globalStateCache.lesson_started && studentTaskTotal > 0) {
+            if (studentTaskSet) meta += " | Zestaw: " + studentTaskSet;
+            meta += isFinished
+                ? " | Ukończono (" + studentTaskTotal + " / " + studentTaskTotal + ")"
+                : " | Zadanie: " + shownStep + " / " + studentTaskTotal;
+        } else if (!globalStateCache.lesson_started) {
+            meta += " | Lekcja nieuruchomiona (użyj START, aby przydzielać zestawy)";
+        } else {
+            meta += " | Brak przydzielonego zestawu";
+        }
+        ipSub.innerText = meta;
+    }
+
     const actionsDisabled = !globalStateCache.lesson_started || studentTaskTotal === 0 || isFinished;
     if (acceptBtn) acceptBtn.disabled = actionsDisabled;
     if (rejectBtn) rejectBtn.disabled = actionsDisabled;
+
+    const assignDisabled = !globalStateCache.lesson_started;
+    const studentTagSelect = document.getElementById('studentTagSelect');
+    const studentShuffleCheck = document.getElementById('studentShuffleCheck');
+    const assignAppendBtn = document.getElementById('assignAppendBtn');
+    const assignReplaceBtn = document.getElementById('assignReplaceBtn');
+    if (studentTagSelect) studentTagSelect.disabled = assignDisabled;
+    if (studentShuffleCheck) studentShuffleCheck.disabled = assignDisabled;
+    if (assignAppendBtn) assignAppendBtn.disabled = assignDisabled;
+    if (assignReplaceBtn) assignReplaceBtn.disabled = assignDisabled;
 
     const serverCode = globalStateCache.codes[selectedStudentIp] || "";
     const codeChangedOnServer = serverCode !== lastServerCodeForSelected;
@@ -271,6 +334,11 @@ function refreshStatus() {
     .then(data => {
         if (!data) return;
         globalStateCache = data;
+
+        if (Array.isArray(data.tags)) {
+            syncTagSelectOptions('lessonTagSelect', data.tags);
+            syncTagSelectOptions('studentTagSelect', data.tags);
+        }
 
         const startBtn = document.getElementById('startLessonBtn');
         const stopBtn = document.getElementById('stopLessonBtn');
@@ -334,8 +402,14 @@ function refreshStatus() {
                 const statusTxt = el.querySelector('.status-text');
                 const taskBlock = el.querySelector('.student-task-block');
                 const nameEl = el.querySelector('.student-name-text');
+                const ipEl = el.querySelector('.student-ip-text');
 
                 if (nameEl && data.names[ip]) nameEl.textContent = data.names[ip];
+                const stSet = (data.task_sets && data.task_sets[ip]) ? data.task_sets[ip] : '';
+                if (ipEl) {
+                    ipEl.textContent = (data.lesson_started && stSet) ? (ip + " · " + stSet) : ip;
+                }
+                el.title = (data.lesson_started && stSet) ? (ip + " — zestaw: " + stSet) : ip;
 
                 const stTotal = (data.task_totals && data.task_totals[ip] !== undefined)
                     ? data.task_totals[ip]
@@ -373,6 +447,89 @@ function refreshStatus() {
         updateRightPanel(false);
     })
     .catch(err => console.error("Błąd odświeżania dashboardu:", err));
+}
+
+
+function assignTasksToSelected(mode) {
+    if (!selectedStudentIp || !globalStateCache) return;
+    if (!globalStateCache.lesson_started) {
+        setAssignFeedback("Najpierw uruchom lekcję (START).", true);
+        return;
+    }
+
+    const tagSelect = document.getElementById('studentTagSelect');
+    const shuffleCheck = document.getElementById('studentShuffleCheck');
+    const selectedTag = tagSelect ? tagSelect.value : "";
+    const shouldShuffle = shuffleCheck ? shuffleCheck.checked : false;
+    const studentName = globalStateCache.names[selectedStudentIp] || selectedStudentIp;
+    const isFinished = globalStateCache.finished ? Boolean(globalStateCache.finished[selectedStudentIp]) : false;
+    const isWaitingReview = globalStateCache.progress ? Boolean(globalStateCache.progress[selectedStudentIp]) : false;
+    const stTotal = globalStateCache.task_totals ? (globalStateCache.task_totals[selectedStudentIp] || 0) : 0;
+    const labelText = selectedTag || "wszystkie zadania";
+
+    if (mode === 'replace' && stTotal > 0 && !isFinished) {
+        const promptMsg = isWaitingReview
+            ? "Uczeń (" + studentName + ") ma wysłane rozwiązanie czekające na ocenę. Zastąpić cały jego zestaw zakresem: " + labelText + "?"
+            : "Zastąpić bieżący zestaw ucznia (" + studentName + ") zakresem: " + labelText + "? Postęp w aktualnym bloku wróci do zadania 1.";
+        if (!confirm(promptMsg)) return;
+    }
+
+    const targetIp = selectedStudentIp;
+    const appendBtn = document.getElementById('assignAppendBtn');
+    const replaceBtn = document.getElementById('assignReplaceBtn');
+    if (appendBtn) appendBtn.disabled = true;
+    if (replaceBtn) replaceBtn.disabled = true;
+
+    fetch('/assign_student_tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            ip: targetIp,
+            tag: selectedTag,
+            shuffle: shouldShuffle,
+            mode: mode
+        })
+    })
+    .then(res => res.json().then(data => ({ ok: res.ok, status: res.status, data })))
+    .then(({ ok, status, data }) => {
+        if (status === 401) {
+            window.location.href = '/login';
+            return;
+        }
+        if (ok && data.success) {
+            if (selectedStudentIp === targetIp) {
+                if (data.reset_view) {
+                    const previewBox = document.getElementById('globalCodePreview');
+                    if (previewBox) previewBox.value = "";
+                    isPreviewDirty = false;
+                    lastServerCodeForSelected = "";
+                    const terminal = document.getElementById('teacherTerminal');
+                    if (terminal) {
+                        terminal.innerText = "Przydzielono nowy zestaw zadań. Oczekiwanie na rozwiązanie ucznia.";
+                        terminal.style.color = "#ffffff";
+                    }
+                }
+                if (data.mode === 'replace') {
+                    setAssignFeedback("Zastąpiono zestaw: " + data.task_set_label + " (" + data.total_tasks + " zad.).", false);
+                } else {
+                    const dupNote = data.skipped_duplicates > 0 ? ", pominięto duplikaty: " + data.skipped_duplicates : "";
+                    setAssignFeedback("Dopisano " + data.added_count + " zad. (" + data.task_set_label + ", razem: " + data.total_tasks + dupNote + ").", false);
+                }
+            }
+            refreshStatus();
+        } else {
+            if (selectedStudentIp === targetIp) {
+                setAssignFeedback(data.message || "Nie udało się przydzielić zestawu.", true);
+            }
+            refreshStatus();
+        }
+    })
+    .catch(err => {
+        if (selectedStudentIp === targetIp) {
+            setAssignFeedback("Błąd połączenia z serwerem: " + err, true);
+        }
+        refreshStatus();
+    });
 }
 
 function triggerStartLesson() {

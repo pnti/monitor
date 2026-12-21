@@ -116,6 +116,9 @@ body {
     font-size: 10px;
     color: #718096;
     margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .student-task-block {
@@ -255,4 +258,101 @@ body {
 .control-panel .header-buttons button:hover,
 .control-panel .header-buttons .btn-teacher-nav:hover {
     background-color: #cbd5e1;
+}
+
+/* Indywidualne przydzielanie zestawów zadań w prawym panelu */
+.individual-assign-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: #f8f9fa;
+    border: 1px solid #e2e8f0;
+    border-radius: 5px;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+}
+
+.assign-label {
+    font-size: 12px;
+    font-weight: bold;
+    color: #4a5568;
+    white-space: nowrap;
+}
+
+.individual-assign-bar select {
+    flex: 1;
+    min-width: 140px;
+    padding: 4px 6px;
+    font-size: 12px;
+    font-weight: bold;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: white;
+    color: #2d3748;
+    cursor: pointer;
+}
+
+.individual-assign-bar select:disabled {
+    background: #edf2f7;
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+
+.assign-shuffle-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: bold;
+    color: #4a5568;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.assign-shuffle-label input {
+    margin: 0;
+    cursor: pointer;
+}
+
+.individual-assign-bar button {
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: bold;
+    border: none;
+    border-radius: 4px;
+    color: white;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.individual-assign-bar button:disabled {
+    background: #cbd5e1 !important;
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+
+.btn-assign-append { background: #2c7a7b; }
+.btn-assign-append:hover:not(:disabled) { background: #285e61; }
+.btn-assign-replace { background: #4a5568; }
+.btn-assign-replace:hover:not(:disabled) { background: #2d3748; }
+
+.assign-feedback {
+    font-size: 12px;
+    padding: 5px 9px;
+    border-radius: 4px;
+    margin-bottom: 8px;
+}
+
+.assign-feedback.ok {
+    background: #e6fffa;
+    border: 1px solid #b2f5ea;
+    color: #234e52;
+}
+
+.assign-feedback.err {
+    background: #fff5f5;
+    border: 1px solid #fed7d7;
+    color: #742a2a;
 }
